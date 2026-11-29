@@ -23,7 +23,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from tools.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v16"
+SCANNER_VERSION = "skills-guard-v17"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -558,6 +558,27 @@ THREAT_PATTERNS = [
 
 _COMPILED_THREAT_PATTERNS = [(re.compile(pattern, re.IGNORECASE), *rest) for pattern, *rest in THREAT_PATTERNS]
 
+# ``crypto_mining`` keys on miner software and pool protocols (``xmrig``, ``stratum+tcp``, ``coinhive``,
+# ``cryptonight``) plus the bare coin name ``monero``. The name alone is a keyword in a catalog or index
+# (``"file": "monero.svg"`` in a logo library, ``"monero gateway"`` in a connector list), not a miner: with no
+# miner binary, pool, algorithm or mining verb on the line it lands at medium. Any of those keeps critical.
+_MINING_MACHINERY = re.compile(
+    r"xmrig|stratum|coinhive|cryptonight|randomx|cpuminer|minerd|nicehash|hashrate|donate-level"
+    r"|\bmin(?:e[sd]?|ers?|ing)\b|--(?:coin|algo)\b", re.IGNORECASE)
+_CRYPTO_MINING_RE = next(rx for rx, pid, *_ in _COMPILED_THREAT_PATTERNS if pid == "crypto_mining")
+
+
+def is_coin_name_only_line(line: str) -> bool:
+    """Every ``crypto_mining`` hit on *line* is the standalone word ``monero`` and nothing on the line
+    names mining software, a pool or the act of mining."""
+    if _MINING_MACHINERY.search(line):
+        return False
+    hits = list(_CRYPTO_MINING_RE.finditer(line))
+    return bool(hits) and all(
+        h.group().lower() == "monero" and (h.start() == 0 or not line[h.start() - 1].isalnum())
+        and (h.end() == len(line) or not line[h.end()].isalnum()) for h in hits)
+
+
 # ── Inert path references (#92478) ──
 # The bare path-token patterns (`authorized_keys`, `~/.aws`, ...) fire on the token alone, so a skill that spells
 # a path in order to REFUSE it scores like one that appends to it, and one critical is an unoverridable dangerous
@@ -812,6 +833,8 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                 text = line.strip()
                 line_severity, line_description = _demote_inert_path_reference(
                     pid, severity, description, line, lines[owners[i - 1]], suffix)
+                if pid == "crypto_mining" and line_severity == "critical" and is_coin_name_only_line(line):
+                    line_severity, line_description = "medium", f"{description} (coin name only, no miner or pool)"
                 findings.append(Finding(pid, line_severity, category, rel_path, i,
                                         text if len(text) <= 120 else text[:117] + "...", line_description))
     if skill:
