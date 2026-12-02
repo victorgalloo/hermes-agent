@@ -36,6 +36,7 @@ def standalone(tmp_path, monkeypatch):
     monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
     runner = GatewayRunner.__new__(GatewayRunner)
     runner.config = GatewayConfig(multiplex_profiles=False)
+    runner._primary_dotenv = None
     return runner, secondary
 
 
@@ -70,3 +71,79 @@ def test_standalone_without_hosted_activation_stays_unscoped(standalone):
     assert isinstance(runner._profile_scope_for_source(source), nullcontext)
     runner._handle_message = mock.AsyncMock(side_effect=lambda event: current_secret_scope())
     assert asyncio.run(runner._primary_message_handler()(mock.MagicMock(source=source))) is None
+
+
+def test_standalone_reconcile_keeps_env_only_plugin_platform_after_hosted_activation(standalone):
+    """A standalone gateway keeps env-only plugin platforms (e.g. bundled a2a) on reconcile
+    after multi-profile hosting flips get_secret to fail closed."""
+    from gateway.run_platform_reconcile import plan_platform_changes
+    from hermes_cli.plugins import discover_plugins
+
+    runner, _secondary = standalone
+    home = runner._primary_platform_home()
+    (home / "config.yaml").write_text("", encoding="utf-8")
+    (home / ".env").write_text("OPENAI_API_KEY=launch-dotenv-key\nA2A_PORT=9999\n", encoding="utf-8")
+    discover_plugins()
+
+    def _read_prints():
+        wanted = runner._read_primary_platforms(home, [])[1]
+        return {platform: build_print for platform, (_cfg, build_print) in wanted.items()}
+
+    built = _read_prints()
+    assert [p.value for p in built] == ["a2a"]
+
+    launch_profile_policy.activate_multi_profile_hosting()
+    assert secret_scope.is_multiplex_active()
+
+    wanted = _read_prints()
+    plan = plan_platform_changes(wanted, built, set(built))
+    assert [p.value for p in wanted] == ["a2a"]
+    assert plan.stop == ()
+    with pytest.raises(UnscopedSecretError):
+        get_secret("A2A_PORT")
+
+
+def test_standalone_hot_start_binds_launch_profile_scope_after_hosted_activation(standalone):
+    """Mid-run hot-start of a standalone primary platform binds the launch profile's scope
+    once multi-profile hosting is active, and stays unscoped before activation."""
+    from gateway.config import Platform, PlatformConfig
+    from gateway.run_platform_reconcile import BuildPrint
+
+    runner, _secondary = standalone
+    runner.adapters = {}
+    runner.delivery_router = mock.MagicMock()
+
+    seen: list[tuple] = []
+
+    async def _prepare(platform, cfg, build_print):
+        seen.append(("prepare", current_secret_scope() is not None, _keys()))
+        return mock.MagicMock()
+
+    async def _connect(pending):
+        seen.append(("connect", current_secret_scope() is not None, _keys()))
+        return []
+
+    async def _aggregate(raw, _a, _b):
+        return None
+
+    runner._prepare_primary_adapter = _prepare
+    runner._primary_claim_refused = lambda _p, _a: False
+    runner._start_connect_pending = _connect
+    runner._start_aggregate_connect_results = _aggregate
+
+    item = (Platform.WEBHOOK, PlatformConfig(enabled=True), BuildPrint("cfg"))
+    asyncio.run(runner._hot_start_primary_platforms([item]))
+    assert seen == [
+        ("prepare", False, (None, "launch-env-injected")),
+        ("connect", False, (None, "launch-env-injected")),
+    ]
+
+    seen.clear()
+    launch_profile_policy.activate_multi_profile_hosting()
+    asyncio.run(runner._hot_start_primary_platforms([item]))
+    assert seen == [
+        ("prepare", True, ("launch-dotenv-key", "launch-env-injected")),
+        ("connect", True, ("launch-dotenv-key", "launch-env-injected")),
+    ]
+    with pytest.raises(UnscopedSecretError):
+        get_secret("OPENAI_API_KEY")

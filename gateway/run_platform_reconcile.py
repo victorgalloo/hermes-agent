@@ -606,11 +606,12 @@ class GatewayPlatformReconcileMixin:
         else:
             undo = self._apply_dotenv_changes(home)
             try:
-                fresh = load_platform_config_strict()
+                with self._standalone_launch_scope():
+                    fresh = load_platform_config_strict()
+                    wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
             except PlatformConfigUnreadable:
                 undo()  # the running adapters keep reading the environment they were built from
                 raise
-            wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
         prints = {p: (c, self._primary_build_print(p, c)) for p, c in wanted}
         return fresh, prints, _dependency_blocked(fresh), installed
 
@@ -677,10 +678,10 @@ class GatewayPlatformReconcileMixin:
         """Boot's prepare -> connect -> publish-or-queue path for platforms started mid-run. Under multiplex
         the whole create/connect runs in the default profile's scope: its adapters read their secrets
         there, and ``os.environ`` still holds the boot-time values."""
-        from contextlib import nullcontext
         from gateway.run import _async_profile_runtime_scope, _dispose_unused_adapter
+        from tui_gateway.launch_profile_policy import async_launch_profile_scope_if_multiplexed
         scope = (_async_profile_runtime_scope(self._primary_platform_home()) if self._multiplex_on()
-                 else nullcontext())
+                 else async_launch_profile_scope_if_multiplexed())
         async with scope:
             pending = []
             for platform, platform_config, build_print in items:
