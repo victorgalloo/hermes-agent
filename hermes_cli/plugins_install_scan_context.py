@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from tools.skills_guard import _COMPILED_THREAT_PATTERNS, Finding
+from tools.skills_guard import _COMPILED_THREAT_PATTERNS, Finding, is_coin_name_only_line
 
 # pattern id -> compiled regex, to locate a finding's token on its full source line.
 _PATTERN_BY_ID = {pid: rx for rx, pid, *_ in _COMPILED_THREAT_PATTERNS}
@@ -734,29 +734,10 @@ def is_json_prose_value(finding: Finding, rel_path: str, line: str) -> bool:
 
 
 # ── (12) a coin NAME without any mining machinery ───────────────────────────────────────────
-# ``crypto_mining`` keys on miner software and pool protocols (``xmrig``, ``stratum+tcp``,
-# ``coinhive``, ``cryptonight``) plus the bare coin name ``monero``. The name alone is a keyword
-# in a connector catalog or search index (``"monero gateway"``, ``… monero multimodal …``), not a
-# miner: with no miner binary, pool, algorithm or mining verb on the line it lands at medium
-# (reported, verdict-neutral). Any of those beside it keeps the pattern's severity.
-_MINING_MACHINERY = re.compile(
-    r"xmrig|stratum|coinhive|cryptonight|randomx|cpuminer|minerd|nicehash|hashrate|donate-level"
-    r"|\bmin(?:e[sd]?|ers?|ing)\b|--(?:coin|algo)\b", re.IGNORECASE)
-
-
-def _is_standalone_coin_name(line: str, start: int, end: int) -> bool:
-    return (line[start:end].lower() == "monero" and (start == 0 or not line[start - 1].isalnum())
-            and (end == len(line) or not line[end].isalnum()))
-
-
+# ``"monero gateway"`` in a connector index, no miner: shared with the skills guard
+# (``tools.skills_guard.is_coin_name_only_line``), lands at medium (reported, verdict-neutral).
 def is_coin_name_only(finding: Finding, line: str) -> bool:
-    """Every ``crypto_mining`` hit on the line is the standalone word ``monero`` and nothing on
-    the line names mining software, a pool or the act of mining."""
-    if finding.pattern_id != "crypto_mining" or _MINING_MACHINERY.search(line):
-        return False
-    rx = _PATTERN_BY_ID.get(finding.pattern_id)
-    hits = list(rx.finditer(line)) if rx else []
-    return bool(hits) and all(_is_standalone_coin_name(line, h.start(), h.end()) for h in hits)
+    return finding.pattern_id == "crypto_mining" and is_coin_name_only_line(line)
 
 
 # Key shapes the vendor documents as public, shipped in every copy of a client: a Google

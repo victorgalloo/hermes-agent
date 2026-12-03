@@ -1385,3 +1385,24 @@ def test_public_solana_program_id_is_not_a_hardcoded_secret(tmp_path, value, fla
     f.write_text(f"export const TOKEN = '{value}';\n", encoding="utf-8")
     hit = any(fi.pattern_id == "hardcoded_secret" for fi in scan_file(f, "web/lib/check.ts"))
     assert hit is flagged
+
+
+@pytest.mark.parametrize(("fname", "text", "severity"), [
+    ("catalog.json", '[{"file": "monero.svg", "brand": "monero", "variant": "main"}]\n', "medium"),
+    ("classifications.json", '{\n  "file": "monero.svg",\n  "mark_type": "symbol"\n}\n', "medium"),
+    ("gallery.html", '<script>const LOGOS = [{"file": "monero.svg", "brand": "monero"}];</script>\n', "medium"),
+    ("miner.py", 'CFG = {"coin": "monero", "pool": "gulf.moneroocean.stream:10128"}\n', "critical"),
+    ("cfg.json", '{\n  "note": "randomx monero miner"\n}\n', "critical"),
+    ("run.sh", "./xmrig -o pool.example:3333 --coin monero\n", "critical"),
+])
+def test_coin_name_without_mining_machinery_is_a_note(tmp_path, fname, text, severity):
+    """A logo catalog naming ``monero.svg`` is not a miner: the bare coin name with no miner,
+    pool, algorithm or mining verb on the line is reported at medium, so it no longer blocks a
+    community skill; the same name beside mining machinery stays critical."""
+    skill = tmp_path / "logo-design"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: logo-design\ndescription: logos\n---\n", encoding="utf-8")
+    (skill / fname).write_text(text, encoding="utf-8")
+    result = scan_skill(skill, source="community")
+    assert {f.severity for f in result.findings if f.pattern_id == "crypto_mining"} == {severity}
+    assert (result.verdict == "dangerous") is (severity == "critical")
