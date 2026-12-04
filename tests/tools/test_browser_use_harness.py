@@ -57,6 +57,7 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("BROWSERBASE_API_KEY", "browser-key")
     monkeypatch.setenv("BROWSER_USE_API_KEY", "bu-key")
     monkeypatch.setenv("KEEP_BROWSER_PROBE", "kept")
+    monkeypatch.setenv("BH_UPDATE_CHECK", "1")
     monkeypatch.delenv("ANONYMIZED_TELEMETRY", raising=False)
     result = json.loads(bu.browser_exec("print('payload')", session="research", task_id="owner"))
     assert result["success"], result
@@ -68,6 +69,7 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
     assert child["env"]["BU_NAME"] == "research"
     assert child["env"]["BU_CDP_WS"] == "ws://127.0.0.1:47000/private"
     assert child["env"]["ANONYMIZED_TELEMETRY"] == "false"
+    assert child["env"].get("BH_UPDATE_CHECK") == "0"
     assert child["env"]["BROWSER_USE_API_KEY"] == "bu-key"
     assert child["env"]["KEEP_BROWSER_PROBE"] == "kept"
     assert attached == [("owner", "ws://127.0.0.1:47000/private")]
