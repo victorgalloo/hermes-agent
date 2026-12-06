@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from agent.deadline import poll_until
+from browser.session_cloud import executable_path
 from hermes_constants import get_hermes_home
 from terminal_backends import streams
 
@@ -148,12 +149,19 @@ _CHROMIUM_PROBE = (
 
 
 def chromium_executable(env: Any) -> Optional[str]:
-    """Path of the Playwright Chromium the agent's browser uses inside ``env`` (the dock's Browser icon must run
-    the same binary), or None when the image has none. Cached on the env."""
+    """Browser executable shared by the agent and the dock inside ``env``, cached on the env."""
     cached = getattr(env, "_bd_chromium", "unset")
     if cached != "unset":
         return cached
-    proc = streams.run_in(env, ["bash", "-c", _CHROMIUM_PROBE], user=_user_for(env), timeout=20)
+    explicit = executable_path()
+    probe = _CHROMIUM_PROBE
+    if explicit:
+        probe = (
+            'if [ -f "$1" ] && [ -x "$1" ]; then'
+            ' case "$1" in /*) printf %s "$1";; *) printf "%s/%s" "$PWD" "$1";; esac;'
+            ' exit 0; fi; ' + probe
+        )
+    proc = streams.run_in(env, ["bash", "-c", probe, "bash", explicit], user=_user_for(env), timeout=20)
     exe = proc.stdout.decode("utf-8", "replace").strip() if proc.returncode == 0 else ""
     env._bd_chromium = exe or None
     return env._bd_chromium
