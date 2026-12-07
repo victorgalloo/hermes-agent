@@ -135,6 +135,48 @@ def test_shipped_post_swap_argv_enters_takeover_before_current_cli(tmp_path):
     assert not handoff.exists()
 
 
+@pytest.mark.live_system_guard_bypass
+@pytest.mark.parametrize("contents", [b'{"receipt":', b'\xff', b'[]', None])
+def test_unreadable_post_swap_handoff_reports_recovery(tmp_path, contents):
+    handoff = tmp_path / "post_swap_3185.json"
+    if contents is not None:
+        handoff.write_bytes(contents)
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("HERMES_", "PYTHON", "UV_"))}
+    env.update(HOME=str(tmp_path), HERMES_HOME=str(tmp_path))
+
+    result = subprocess.run(
+        [sys.executable, "-B", "-S", "-m", "hermes_cli.main", "update", "--post-swap", str(handoff)],
+        cwd=Path(__file__).resolve().parents[2], env=env, capture_output=True, text=True,
+        timeout=30, check=False,
+    )
+
+    assert result.returncode == 1
+    assert "Traceback" not in result.stderr, result.stderr
+    assert str(handoff) in result.stderr
+    assert "Run `hermes update` without --post-swap" in result.stderr
+    if contents is not None:
+        assert handoff.read_bytes() == contents
+
+
+def test_handoff_write_preserves_existing_payload_if_replace_fails(tmp_path, monkeypatch):
+    from hermes_cli.update_handoff import write_handoff
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = write_handoff({"receipt": "original"})
+    assert path.is_relative_to(tmp_path)
+
+    def fail_replace(_source, _destination):
+        raise OSError("cannot publish hand-off")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="cannot publish hand-off"):
+        write_handoff({"receipt": "new"})
+
+    assert json.loads(path.read_text(encoding="utf-8")) == {"receipt": "original"}
+    assert list(path.parent.iterdir()) == [path]
+
+
 @pytest.mark.parametrize("status", [0, 7])
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 @pytest.mark.parametrize("desktop", [None, False, True])
