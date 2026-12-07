@@ -5,12 +5,14 @@ reported "the sandbox image has no Chromium" with the browser right there. The r
 under bash, standing in for the sandbox exec, against a fake browsers directory.
 """
 
+import json
 import subprocess
 from types import SimpleNamespace
 
 import pytest
 
 from bots.desktop import sandbox_host
+from hermes_constants import get_hermes_home
 
 pytestmark = pytest.mark.platforms("posix")  # the probe is a POSIX shell script run inside the Linux sandbox
 
@@ -46,6 +48,20 @@ def run_probe(tmp_path, monkeypatch):
 ])
 def test_the_sandbox_chromium_is_found_on_every_arch(run_probe, layout):
     assert run_probe(layout) == str(run_probe.browsers / layout)
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o644, None], ids=["executable", "not-executable", "missing"])
+def test_sandbox_browser_prefers_an_executable_configured_path(run_probe, tmp_path, mode):
+    explicit = tmp_path / "browser with spaces' and $"
+    if mode is not None:
+        explicit.write_text("#!/bin/sh\n", encoding="utf-8")
+        explicit.chmod(mode)
+    (get_hermes_home() / "config.yaml").write_text(
+        json.dumps({"browser": {"executable_path": str(explicit)}}), encoding="utf-8"
+    )
+    bundled = "chromium-1248/chrome-linux64/chrome"
+    expected = explicit if mode == 0o755 else run_probe.browsers / bundled
+    assert run_probe(bundled) == str(expected)
 
 
 def _host_has_opt_playwright_chromium():

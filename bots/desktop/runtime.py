@@ -881,8 +881,7 @@ def _start_in_sandbox(wait_seconds: float) -> DesktopStatus:
     sd.mkdir(parents=True, exist_ok=True)
     os.chmod(sd, 0o700)
     with _flocked(sd / "start.lock"):
-        # The dock's Browser icon runs the sandbox's own Playwright Chromium on the profile the agent's browser
-        # uses there: the human's browser is the bot's browser, as on the host.
+        # The dock and the agent share the sandbox browser executable and profile, as on the host.
         from browser.desktop_profile import dock_exec_line
         exe = sandbox_host.chromium_executable(env)
         browser = (exe, dock_exec_line(exe, sandbox_host.browser_profile_dir(env), sandbox_bypass=True)) if exe else (None, None)
