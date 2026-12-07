@@ -17,7 +17,9 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +38,17 @@ def write_handoff(payload: dict[str, Any]) -> Path:
     directory = get_default_hermes_root() / "logs" / "update_receipts"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"post_swap_{os.getpid()}.json"
-    path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    fd, temporary = tempfile.mkstemp(dir=directory, prefix=f".{path.stem}_", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, default=str)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(temporary)
+        raise
     return path
 
 
@@ -113,7 +125,15 @@ def _continue_legacy_post_swap(handoff_path: str | Path, *, argv_tail: list[str]
     its PM or CLI graph, then the existing takeover child prepares and finishes
     the update entirely on replacement code.
     """
-    payload = read_handoff(handoff_path)
+    try:
+        payload = read_handoff(handoff_path)
+    except (OSError, ValueError) as exc:
+        print(
+            f"Cannot read post-swap hand-off {handoff_path}: {exc}\n"
+            "Run `hermes update` without --post-swap to retry.",
+            file=sys.stderr,
+        )
+        return 1
     try:
         Path(handoff_path).unlink()
     except OSError:
