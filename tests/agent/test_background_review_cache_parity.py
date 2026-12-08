@@ -13,6 +13,8 @@ Sonnet 4.5 per the contributor's measurement).
 
 from unittest.mock import patch
 
+import pytest
+
 
 def _make_agent_stub(agent_cls):
     """Create a minimal AIAgent-like object with just enough state for _spawn_background_review."""
@@ -91,6 +93,7 @@ def _make_recorder_class(captured=None, record_on_run=()):
             if captured is not None:
                 captured["init_kwargs"] = dict(kwargs)
             self._cached_system_prompt = None
+            self._cached_system_prompt_static = None
             self._memory_write_origin = None
             self._memory_write_context = None
             self._memory_store = None
@@ -343,6 +346,25 @@ def test_routed_review_fork_does_not_inherit_reasoning_config():
             f"Routed review fork was passed parent-only kwarg {_gated!r}; "
             "cache-parity inheritance must stay behind the not-routed gate."
         )
+
+
+@pytest.mark.parametrize("routed", [False, True], ids=["same-route", "routed"])
+def test_review_fork_inherits_static_system_prompt_only_on_same_route(routed):
+    import run_agent
+    from agent.background_review import build_cache_parity_fork
+
+    agent = _make_agent_stub(run_agent.AIAgent)
+    agent._cached_system_prompt_static = agent._cached_system_prompt.split(" — ")[0]
+    task_cfg = {"provider": "openrouter", "model": "other-model"} if routed else {}
+
+    with (
+        patch.object(run_agent, "AIAgent", _make_recorder_class()),
+        patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value=task_cfg),
+    ):
+        fork, _, actual_routed = build_cache_parity_fork(agent, task_cfg, max_iterations=5)
+
+    assert actual_routed is routed
+    assert fork._cached_system_prompt_static == (None if routed else agent._cached_system_prompt_static)
 
 
 def test_review_fork_inherited_tools_survive_compaction_refresh():
