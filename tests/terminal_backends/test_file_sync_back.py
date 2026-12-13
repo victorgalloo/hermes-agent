@@ -528,6 +528,56 @@ class TestInferHostPath:
 
 
 
+class TestSyncBackResolveCost:
+    """The apply phase resolves each mapped host path once per pass, not once per staged file."""
+
+    def test_new_remote_files_do_not_resolve_every_mapping_entry(self, tmp_path):
+        mapping = []
+        for index in range(40):
+            host_file = tmp_path / "host" / f"dir{index}" / "seed.md"
+            _write_file(host_file, b"seed")
+            mapping.append(SyncEntry(str(host_file), f"/root/.hermes/dir{index}/seed.md"))
+        staged = {f"root/.hermes/dir39/new{index}.md": b"new" for index in range(30)}
+        mgr = _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=_make_download_fn(staged))
+
+        from terminal_backends import file_sync
+        with patch.object(file_sync, "_resolve_host_path_str", wraps=file_sync._resolve_host_path_str) as resolve:
+            mgr.sync_back(hermes_home=tmp_path / ".hermes")
+
+        assert all((tmp_path / "host" / "dir39" / f"new{index}.md").read_bytes() == b"new" for index in range(30))
+        assert resolve.call_count <= 2 * (len(mapping) + len(staged))
+
+    @pytest.mark.parametrize("remote_path", [
+        "/root/.hermes/skills/x/new.md",
+        "/root/.hermes/skills/new.md",
+        "/root/.hermes/skills/x/deep/new.md",
+        "/root/.hermes/skills/x/a.md",
+        "/root/.hermes/cache/new.md",
+        "/elsewhere/new.md",
+        "relative.md",
+    ])
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_destination_index_matches_the_linear_lookup(self, tmp_path, remote_path, reverse):
+        from terminal_backends.file_sync import _DestinationIndex
+
+        mapping = [
+            SyncEntry(str(tmp_path / "a" / "x" / "a.md"), "/root/.hermes/skills/x/a.md", "x/a.md"),
+            SyncEntry(str(tmp_path / "b" / "b.md"), "/root/.hermes/skills/b.md", "b.md"),
+            SyncEntry(str(tmp_path / "c" / "dup.md"), "/root/.hermes/skills/x/a.md"),
+            SyncEntry(str(tmp_path / "creds" / "token.json"), "/root/.hermes/cache/token.json"),
+            SyncEntry(str(tmp_path / "top.md"), "top.md"),
+        ]
+        if reverse:
+            mapping.reverse()
+        upload_only = {str((tmp_path / "creds" / "token.json").resolve())}
+        mgr = _make_manager(tmp_path, file_mapping=mapping)
+        writable = [entry for entry in mapping if not mgr._is_upload_only_host_path(entry.host_path, upload_only)]
+
+        expected = (mgr._resolve_host_path(remote_path, mapping)
+                    or mgr._infer_host_path(remote_path, mapping, upload_only_host_paths=upload_only))
+        assert _DestinationIndex(mapping, writable).find(remote_path) == expected
+
+
 class TestSyncBackSIGINT:
     """SIGINT deferral during sync-back."""
 

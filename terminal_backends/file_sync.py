@@ -239,6 +239,38 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def _inferred_entry(entry: SyncEntry, remote_path: str, remote_dir: str) -> SyncEntry:
+    """*entry*'s host substitution applied to *remote_path*, a file under *remote_dir*."""
+    relative = remote_path[len(remote_dir) + 1:]
+    skill_path = None if entry.skill_path is None else posixpath.join(posixpath.dirname(entry.skill_path), relative)
+    return SyncEntry(str(Path(entry.host_path).parent / relative), remote_path, skill_path)
+
+
+class _DestinationIndex:
+    """One sync-back pass's host lookup: an exact remote match, else the first *writable* entry whose
+    remote parent directory prefixes the path. Same answer as ``_resolve_host_path`` then
+    ``_infer_host_path``, without rescanning (and re-resolving) the whole mapping per staged file."""
+
+    def __init__(self, file_mapping: list[SyncEntry], writable: list[SyncEntry]):
+        self._exact: dict[str, SyncEntry] = {}
+        for entry in file_mapping:
+            self._exact.setdefault(entry.remote_path, entry)
+        self._by_dir: dict[str, tuple[int, SyncEntry]] = {}
+        for order, entry in enumerate(writable):
+            self._by_dir.setdefault(posixpath.dirname(entry.remote_path), (order, entry))
+
+    def find(self, remote_path: str) -> SyncEntry | None:
+        exact = self._exact.get(remote_path)
+        if exact is not None:
+            return exact
+        hits = [(hit, remote_path[:cut]) for cut, char in enumerate(remote_path)
+                if char == "/" and (hit := self._by_dir.get(remote_path[:cut])) is not None]
+        if not hits:
+            return None
+        (_order, entry), remote_dir = min(hits, key=lambda item: item[0][0])
+        return _inferred_entry(entry, remote_path, remote_dir)
+
+
 class FileSyncManager:
     """Tracks local file changes and syncs to a remote environment. Backends supply transport
     callbacks (upload, delete) and a file-source callable; the manager handles mtime-based
@@ -510,8 +542,10 @@ class FileSyncManager:
 
                 upload_only = self._upload_only_host_paths | _credential_host_paths()
                 # Directories holding a mapped, writable host file: the only places a write may land.
-                mapped_dirs = frozenset(Path(entry.host_path).parent for entry in file_mapping
-                                        if not self._is_upload_only_host_path(entry.host_path, upload_only))
+                writable = [entry for entry in file_mapping
+                            if not self._is_upload_only_host_path(entry.host_path, upload_only)]
+                mapped_dirs = frozenset(Path(entry.host_path).parent for entry in writable)
+                destinations = _DestinationIndex(file_mapping, writable)
                 applied = 0
                 for dirpath, _dirnames, filenames in os.walk(staging):
                     for fname in filenames:
@@ -523,7 +557,7 @@ class FileSyncManager:
                         # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
                         remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
                         applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only,
-                                                           mapped_dirs)
+                                                           mapped_dirs, destinations)
 
                 if applied:
                     logger.info("sync_back: applied %d changed file(s)", applied)
@@ -537,7 +571,7 @@ class FileSyncManager:
 
     def _apply_staged_file(
         self, staged_file: str, remote_path: str, file_mapping: list[SyncEntry], upload_only_host_paths: set[str],
-        mapped_dirs: frozenset[Path],
+        mapped_dirs: frozenset[Path], destinations: _DestinationIndex | None = None,
     ) -> int:
         """Copy one extracted remote file onto the host if it changed since push. Returns 1 if
         applied, 0 if skipped (unchanged, unmapped, or an upload-only credential). A host file
@@ -546,8 +580,12 @@ class FileSyncManager:
         if pushed_hash is not None and _sha256_file(staged_file) == pushed_hash:
             return 0  # unchanged from push
 
-        destination = (self._resolve_host_path(remote_path, file_mapping)
-                       or self._infer_host_path(remote_path, file_mapping, upload_only_host_paths=upload_only_host_paths))
+        if destinations is not None:
+            destination = destinations.find(remote_path)
+        else:
+            destination = (self._resolve_host_path(remote_path, file_mapping)
+                           or self._infer_host_path(remote_path, file_mapping,
+                                                    upload_only_host_paths=upload_only_host_paths))
         if destination is None:
             logger.debug("sync_back: skipping %s (no host mapping)", remote_path)
             return 0
@@ -595,10 +633,7 @@ class FileSyncManager:
                 continue
             remote_dir = posixpath.dirname(entry.remote_path)  # remote paths are POSIX even on a Windows host
             if remote_path.startswith(remote_dir + "/"):
-                relative = remote_path[len(remote_dir) + 1:]
-                skill_path = (None if entry.skill_path is None
-                              else posixpath.join(posixpath.dirname(entry.skill_path), relative))
-                return SyncEntry(str(Path(entry.host_path).parent / relative), remote_path, skill_path)
+                return _inferred_entry(entry, remote_path, remote_dir)
         return None
 
     @staticmethod
