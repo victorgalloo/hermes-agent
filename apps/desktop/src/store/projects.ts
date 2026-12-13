@@ -31,6 +31,7 @@ import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
 import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
+import { evictRemovedPortalRows } from '@/store/portal-project-delta'
 import { ownerSupportsProjectMembership } from '@/store/portal-projects'
 import {
   $activeGatewayProfile,
@@ -41,7 +42,7 @@ import {
   normalizeProfileKey,
   requestFreshSession
 } from '@/store/profile'
-import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
+import { $projectScope } from '@/store/project-scope'
 import {
   $currentCwd,
   $selectedStoredSessionId,
@@ -57,6 +58,7 @@ import {
   captureSessionTombstoneGenerations,
   sessionRemovalIntersected,
   type SessionTombstoneGenerationSnapshot,
+  takeSessionRemovalOwners,
   tombstoneRowIds
 } from '@/store/session-removal'
 import type { ProjectInfo, ProjectsPayload } from '@/types/hermes'
@@ -162,18 +164,18 @@ export function goToProject(id: string, options?: { newSession?: boolean }): voi
 
 // The cwd a NEW chat should start in.
 //
-// Priority (first hit wins):
-//   1. Explicit sidebar project scope (drilled into a project / Home bucket)
-//   2. Configured default project dir (detached otherwise — in BOTH local and
-//      remote mode; a bare new chat never inherits the sticky remembered cwd,
-//      #57911 / #84220)
+// A new chat starts in Home (no folder) however the sidebar is scoped; the
+// composer's folder pill (or a project's own "+") is how you pick a project.
+// Only an explicit default-project-dir setting pre-attaches (detached
+// otherwise — in BOTH local and remote mode; a bare new chat never inherits
+// the sticky remembered cwd, #57911 / #84220).
 //
-// The "active project" is just an atom ($projectScope) — so inside a project a
-// new session (cmd-n, the trunk "+") starts at that project's root (its primary
-// repo = the default-branch checkout). Outside one it does NOT inherit the chat
-// you were looking at: after a restart that's the just-resumed session, whose
-// stored cwd is often a home-dir fallback, so every new chat landed there
-// instead of the configured default (#71873, #80213, #77496).
+// Being scoped into a project (the $projectScope atom) used to root cmd-n and
+// the trunk "+" at that project's root, and the scope is persisted, so after a
+// restart every new chat landed in whichever project was entered last. It no
+// longer does: the focused session's stored cwd is not inherited either — after
+// a restart that's the just-resumed session, whose stored cwd is often a
+// home-dir fallback (#71873, #80213, #77496).
 export function resolveNewSessionCwd(profile?: string): string {
   const scope = $projectScope.get()
 
@@ -181,14 +183,6 @@ export function resolveNewSessionCwd(profile?: string): string {
   // than silently attaching to the configured default dir and leaving Home.
   if (scope === NO_PROJECT_ID) {
     return ''
-  }
-
-  if (scope !== ALL_PROJECTS) {
-    const cwd = projectRootCwd($projectTree.get().find(node => node.id === scope))
-
-    if (cwd) {
-      return cwd
-    }
   }
 
   // A tile names its profile before $newChatProfile catches up. The folder
@@ -584,6 +578,8 @@ function applyProjectTreePayload(
     const pending = new Set([...tombstones].filter(id => scoped.has(id) || inFlight.has(id)))
 
     if (pending.size !== tombstones.size) {
+      // Settled removals: drop the cached copies the tombstone hid BEFORE it goes, or they flash back.
+      evictRemovedPortalRows(takeSessionRemovalOwners([...tombstones].filter(id => !pending.has(id))))
       $removedSessionIds.set(pending)
     }
   }
@@ -1788,7 +1784,8 @@ export interface StartWorkSessionRequest {
   openTab?: boolean
   /** The gateway the worktree was made on, when it is not the window's: the session starts there. */
   owner?: GitOwnerRoute
-  path: string
+  /** `null` = Home: a session with no folder. */
+  path: null | string
   token: number
 }
 
@@ -1861,6 +1858,12 @@ export function requestStartWorkSession(
     path: target,
     token: startWorkToken
   })
+}
+
+/** Start a fresh session in Home (no folder / cwd), the same path as the sidebar Home row's "+". */
+export function requestStartHomeSession(options?: { openTab?: boolean }): void {
+  startWorkToken += 1
+  $startWorkSessionRequest.set({ openTab: options?.openTab || undefined, path: null, token: startWorkToken })
 }
 
 export async function removeWorktreePath(
