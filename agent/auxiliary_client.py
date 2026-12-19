@@ -3219,23 +3219,20 @@ def _is_structured_output_rejection(exc: Exception) -> bool:
 
 
 def _is_reasoning_field_rejection(exc: Exception) -> bool:
-    """Provider 400 rejecting a reasoning wire control by name (``reasoning_effort``, ``reasoning``,
-    ``thinking``/``think``). Chat-only models behind OpenAI-compatible relays reject the top-level
-    ``reasoning_effort: none`` a disabled ``reasoning_config`` projects on the custom profile
-    ("Unrecognized request argument supplied: reasoning_effort", #112781); the route default is
-    the right answer for such a model, so the reaction is one retry without any reasoning field."""
+    """Provider 400/422/500 rejecting a reasoning wire control by name (``reasoning_effort``, ``reasoning``,
+    ``thinking``/``think``). Chat-only relays reject ``reasoning_effort: none`` (#112781) and llama.cpp
+    proxies surface Jinja rejections as 500; retry once without any reasoning field."""
     status = getattr(exc, "status_code", None)
-    if status is not None and status not in {400, 422}:
+    if status is not None and status not in {400, 422, 500}:
         return False
     return is_reasoning_field_rejection(str(exc))
 
 
 def _is_reasoning_required_rejection(exc: Exception) -> bool:
-    """Provider 400 refusing to switch reasoning OFF ("Reasoning is mandatory for this endpoint and cannot
-    be disabled"): the field is understood, only the disable is refused, so the rung steps the effort up to
-    the floor instead of dropping the field (agent/auxiliary_reasoning_floor.py)."""
+    """Provider 400/422/500 refusing to switch reasoning OFF (mandatory-reasoning 400 or llama.cpp Jinja
+    500 listing accepted efforts): step the effort up to the floor (agent/auxiliary_reasoning_floor.py)."""
     status = getattr(exc, "status_code", None)
-    if status is not None and status not in {400, 422}:
+    if status is not None and status not in {400, 422, 500}:
         return False
     return is_reasoning_required_rejection(str(exc))
 

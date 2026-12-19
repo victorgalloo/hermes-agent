@@ -56,3 +56,17 @@ def test_rejected_enabled_level_retries_with_the_route_default(body):
     _recover(agent, body)
     assert _wire_reasoning_config(agent) is None, "retry must not resend reasoning_effort=medium"
     assert any("rejects reasoning effort medium" in n for n in agent.notices)
+
+
+def test_llama_cpp_jinja_500_reasoning_rejection_is_reasoning_mandatory():
+    body = (
+        "Error code: 500 - {'error': {'code': 500, 'message': "
+        "'Jinja Exception: Unsupported reasoning_effort: none. "
+        "Expected one of: low, medium, high, xhigh.'}}"
+    )
+    result = classify_api_error(_APIError(body, 500), provider="custom", model="m")
+    assert result.reason == FailoverReason.reasoning_mandatory
+    assert result.retryable is True and result.should_fallback is False
+
+    generic = classify_api_error(_APIError("Error code: 500 - Internal server error", 500), provider="custom", model="m")
+    assert generic.reason == FailoverReason.server_error

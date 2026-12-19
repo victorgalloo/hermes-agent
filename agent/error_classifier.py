@@ -687,7 +687,7 @@ _REASONING_REQUIRED_MARKERS = (
 # only the disabled level is invalid, so the floor step-up (the weakest accepted level) is the
 # right recovery. Neither the strip rung nor its "unsupported" wording matches this message, so
 # without these markers the title lane fails outright instead of retrying at the floor.
-_REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for")
+_REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for", "expected one of")
 _REASONING_CONFLICT_MARKERS = ("conflicting values", "both provided", "mutually exclusive", "cannot be used together")
 
 
@@ -1453,6 +1453,14 @@ def _status_429(c: _Ctx) -> Verdict:
 
 
 def _status_5xx(c: _Ctx) -> Verdict:
+    # Local inference servers (e.g. llama.cpp behind a chat-template proxy) can
+    # surface Jinja template rejections of ``reasoning_effort`` as HTTP 500.
+    if c.status_code == 500 and (
+        _REASONING_MANDATORY_PATTERN in c.msg
+        or is_reasoning_field_rejection(c.msg)
+        or is_reasoning_level_rejection(c.msg)
+    ):
+        return _V_REASONING_MANDATORY
     # Request-validation errors as 5xx (codex.nekos.me) fail fast instead of
     # retry-flooding — unless the parameter was injected server-side.
     validation = any(p in c.msg for p in _REQUEST_VALIDATION_PATTERNS) or c.code in _5XX_VALIDATION_CODES
