@@ -114,3 +114,60 @@ def test_tokenplan_level_rejection_steps_up_to_the_floor_and_remembers_the_route
     assert _call(client) == {"ok": True}
     upfront = client.chat.completions.create.call_args_list[2].kwargs
     assert upfront["reasoning_effort"] == auxiliary_reasoning_floor.REASONING_FLOOR_EFFORT
+
+
+class _API500(Exception):
+    status_code = 500
+
+
+_LLAMA_CPP_JINJA_500 = (
+    "Error code: 500 - {'error': {'code': 500, 'message': "
+    "'Jinja Exception: Unsupported reasoning_effort: none. "
+    "Expected one of: low, medium, high, xhigh.'}}"
+)
+
+
+def test_llama_cpp_jinja_500_steps_up_to_floor_and_remembers_route():
+    """llama.cpp behind a chat-template proxy surfaces Jinja reasoning_effort rejections as HTTP 500:
+    the ladder must step up to the floor immediately (no 5xx backoff retries) and remember the route."""
+    client = MagicMock()
+    client.base_url = "http://127.0.0.1:8080/v1"
+    client.chat.completions.create.side_effect = [
+        _API500(_LLAMA_CPP_JINJA_500), {"ok": True}, {"ok": True},
+    ]
+
+    assert _call(client) == {"ok": True}
+    first, retry = (c.kwargs for c in client.chat.completions.create.call_args_list[:2])
+    assert first["reasoning_effort"] == "none"
+    assert retry["reasoning_effort"] == auxiliary_reasoning_floor.REASONING_FLOOR_EFFORT
+    assert retry["extra_body"]["response_format"] == {"type": "json_object"}
+
+    assert _call(client) == {"ok": True}
+    assert client.chat.completions.create.call_count == 3
+    upfront = client.chat.completions.create.call_args_list[2].kwargs
+    assert upfront["reasoning_effort"] == auxiliary_reasoning_floor.REASONING_FLOOR_EFFORT
+
+
+def test_llama_cpp_jinja_500_without_level_list_strips_reasoning_field():
+    """A 500 naming an unsupported reasoning_effort without a closed level list falls through to the
+    strip rung without recording a floor."""
+    client = MagicMock()
+    client.base_url = "http://127.0.0.1:8080/v1"
+    client.chat.completions.create.side_effect = [
+        _API500("Error code: 500 - Jinja Exception: Unsupported reasoning_effort: none"),
+        {"ok": True},
+    ]
+
+    assert _call(client) == {"ok": True}
+    assert client.chat.completions.create.call_count == 2
+    retry = client.chat.completions.create.call_args_list[1].kwargs
+    assert "reasoning_effort" not in retry
+    assert not auxiliary_reasoning_floor._FLOORED_ROUTES
+
+
+def test_generic_500_does_not_trigger_reasoning_rungs():
+    from agent.auxiliary_client import _is_reasoning_field_rejection, _is_reasoning_required_rejection
+
+    err = _API500("Error code: 500 - Internal server error")
+    assert not _is_reasoning_required_rejection(err)
+    assert not _is_reasoning_field_rejection(err)
